@@ -42,6 +42,10 @@ _connection_lock = asyncio.Lock()
 # Seconds a failing read replica is skipped before it is tried again
 REPLICA_RETRY_AFTER = 30
 
+# Seconds to open a connection; asyncpg's default of 60 stalls every waiting
+# query when a server stops answering
+CONNECT_TIMEOUT = 10
+
 
 async def _run_commit_hooks(hooks: list[CommitHook]) -> None:
     # The data is already committed: one failing hook must not skip the others
@@ -140,6 +144,7 @@ class DB:
             min_size=0,
             max_size=config.postgres_pool_size,
             max_inactive_connection_lifetime=config.postgres_max_inactive_connection_lifetime,
+            timeout=CONNECT_TIMEOUT,
         )
 
     async def _connect(self) -> None:

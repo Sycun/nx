@@ -2,6 +2,7 @@ import asyncio
 import datetime as dt
 import os
 import socket
+import sys
 import uuid
 from typing import Any
 
@@ -371,3 +372,27 @@ async def test_dead_replica_trips_the_breaker(
         assert attempts == 1
     finally:
         nx.db._replica_pool = replica_pool  # noqa: SLF001
+
+
+async def test_silent_replica_falls_back_within_the_connect_timeout(
+    monkeypatch: pytest.MonkeyPatch, nx_integration: dict[str, str]
+) -> None:
+    _ = nx_integration
+
+    # Accepts connections and never answers, like a hung server
+    async def ignore(_r: asyncio.StreamReader, _w: asyncio.StreamWriter) -> None:
+        await asyncio.sleep(3600)
+
+    server = await asyncio.start_server(ignore, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setattr(sys.modules["nx.db"], "CONNECT_TIMEOUT", 0.5)
+    monkeypatch.setenv(
+        "NX_POSTGRES_REPLICA_URL", f"postgresql://nx:nx@127.0.0.1:{port}/nx"
+    )
+    nx.initialize(standalone=True)
+    try:
+        async with asyncio.timeout(5):
+            assert await _on_replica(readonly=True) is False
+        assert nx.db._replica_down_until > 0  # noqa: SLF001
+    finally:
+        server.close()
