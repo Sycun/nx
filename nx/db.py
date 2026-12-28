@@ -392,6 +392,8 @@ class DB:
         # be resumed in, or abandoned by, a different context
 
         current = _current_connection.get()
+        if current is None and readonly:
+            current = _current_replica.get()  # as fetch(readonly=True) does
         if current is not None and current.is_in_transaction():
             # Only then: a cursor opened outside a transaction would need its
             # own, left open on the shared connection if the caller stops early

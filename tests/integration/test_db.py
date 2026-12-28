@@ -337,6 +337,16 @@ async def test_readonly_inside_a_transaction_stays_on_the_primary() -> None:
 
 
 @pytest.mark.usefixtures("replica")
+async def test_readonly_iterate_joins_a_replica_transaction() -> None:
+    async with nx.db.acquire(readonly=True) as conn, conn.transaction():
+        pid = await conn.fetchval("SELECT pg_backend_pid()")
+        rows = [
+            row async for row in nx.db.iterate("SELECT pg_backend_pid()", readonly=True)
+        ]
+        assert rows[0][0] == pid
+
+
+@pytest.mark.usefixtures("replica")
 async def test_writes_nested_in_a_readonly_block_go_to_the_primary() -> None:
     async with nx.db.acquire(readonly=True) as replica_conn:
         async with nx.db.acquire(readonly=True) as nested:
@@ -431,7 +441,9 @@ async def test_lost_replica_connection_trips_the_breaker(
             await w.drain()
 
     async def forward(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
-        up_r, up_w = await asyncio.open_connection(primary.hostname, primary.port)
+        up_r, up_w = await asyncio.open_connection(
+            primary.hostname, primary.port or 5432
+        )
         writers.extend((w, up_w))
         with contextlib.suppress(OSError):
             await asyncio.gather(pipe(r, up_w), pipe(up_r, w))
@@ -441,9 +453,10 @@ async def test_lost_replica_connection_trips_the_breaker(
     replica = primary._replace(
         netloc=f"{primary.netloc.split('@')[0]}@127.0.0.1:{port}"
     )
+    sep = "&" if replica.query else "?"
     monkeypatch.setenv(
         "NX_POSTGRES_REPLICA_URL",
-        f"{replica.geturl()}?default_transaction_read_only=on",
+        f"{replica.geturl()}{sep}default_transaction_read_only=on",
     )
     nx.initialize(standalone=True)
 
