@@ -193,8 +193,9 @@ class DB:
         cap = CONNECT_TIMEOUT if timeout is None else min(timeout, CONNECT_TIMEOUT)
         try:
             conn = await self._replica_pool.acquire(timeout=cap)
-        except (OSError, asyncpg.PostgresError) as e:
-            # OSError includes TimeoutError: a full replica pool also sheds to primary
+        except Exception as e:
+            # Any connect failure (bad TLS or DSN too) falls back; a timeout
+            # does as well, so a full replica pool also sheds to primary
             self._replica_down_until = time.monotonic() + REPLICA_RETRY_AFTER
             logger.warning(
                 f"Read replica unavailable, using primary "
