@@ -37,7 +37,8 @@ class ConfigModel(BaseModel):
             title="Postgres read replica URL",
             description=(
                 "Read-only replica for queries run with readonly=True; "
-                "unset or unreachable = use POSTGRES_URL"
+                "unset or unreachable = use POSTGRES_URL. A query on a replica "
+                "connection that drops fails, later ones use POSTGRES_URL"
             ),
         ),
     ] = None

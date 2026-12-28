@@ -1,10 +1,12 @@
 import asyncio
+import contextlib
 import datetime as dt
 import os
 import socket
 import sys
 import uuid
 from typing import Any
+from urllib.parse import urlparse
 
 import asyncpg
 import pytest
@@ -412,5 +414,52 @@ async def test_silent_replica_falls_back_within_the_connect_timeout(
         nx.db._replica_down_until = 1.0  # noqa: SLF001
         assert await five_reads() == [False] * 5
         assert connects == 1
+    finally:
+        server.close()
+
+
+async def test_lost_replica_connection_trips_the_breaker(
+    monkeypatch: pytest.MonkeyPatch, nx_integration: dict[str, str]
+) -> None:
+    primary = urlparse(nx_integration["postgres_url"])
+    writers: list[asyncio.StreamWriter] = []
+
+    # The replica: a proxy to the primary that the test can cut
+    async def pipe(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+        while data := await r.read(65536):
+            w.write(data)
+            await w.drain()
+
+    async def forward(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+        up_r, up_w = await asyncio.open_connection(primary.hostname, primary.port)
+        writers.extend((w, up_w))
+        with contextlib.suppress(OSError):
+            await asyncio.gather(pipe(r, up_w), pipe(up_r, w))
+
+    server = await asyncio.start_server(forward, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    replica = primary._replace(
+        netloc=f"{primary.netloc.split('@')[0]}@127.0.0.1:{port}"
+    )
+    monkeypatch.setenv(
+        "NX_POSTGRES_REPLICA_URL",
+        f"{replica.geturl()}?default_transaction_read_only=on",
+    )
+    nx.initialize(standalone=True)
+
+    async def query_while_the_replica_dies() -> None:
+        async with nx.db.acquire(readonly=True) as conn:
+            query = asyncio.create_task(conn.fetch("SELECT pg_sleep(5)"))
+            await asyncio.sleep(0.2)
+            for w in writers:
+                w.transport.abort()  # the replica host is gone
+            await query
+
+    try:
+        assert await _on_replica(readonly=True) is True
+        with pytest.raises(asyncpg.ConnectionDoesNotExistError):
+            await query_while_the_replica_dies()
+        assert nx.db._replica_down_until > 0  # noqa: SLF001
+        assert await _on_replica(readonly=True) is False
     finally:
         server.close()

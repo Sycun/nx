@@ -196,14 +196,25 @@ class DB:
         except Exception as e:
             # Any connect failure (bad TLS or DSN too) falls back; a timeout
             # does as well, so a full replica pool also sheds to primary
-            self._replica_down_until = time.monotonic() + REPLICA_RETRY_AFTER
-            logger.warning(
-                f"Read replica unavailable, using primary "
-                f"for {REPLICA_RETRY_AFTER}s: {e}"
-            )
+            self._replica_failed(e)
             return None
         self._replica_down_until = 0.0
         return conn
+
+    def _replica_failed(self, e: BaseException) -> None:
+        self._replica_down_until = time.monotonic() + REPLICA_RETRY_AFTER
+        logger.warning(
+            f"Read replica unavailable, using primary for {REPLICA_RETRY_AFTER}s: {e}"
+        )
+
+    def _check_replica_lost(self, pool: asyncpg.pool.Pool, e: Exception) -> None:
+        # A replica connection that died mid-query: that query fails, later
+        # ones go to the primary. One that died idle is reconnected by
+        # pool.acquire, where a failure trips the breaker as well.
+        if pool is self._replica_pool and isinstance(
+            e, asyncpg.PostgresConnectionError
+        ):
+            self._replica_failed(e)
 
     async def _pool_acquire(
         self,
@@ -258,6 +269,9 @@ class DB:
 
         try:
             yield connection_proxy
+        except Exception as e:
+            self._check_replica_lost(pool, e)
+            raise
         finally:
             var.reset(token)
             await pool.release(connection_proxy)
@@ -392,6 +406,9 @@ class DB:
                 statement = await conn.prepare(query)
                 async for record in statement.cursor(*args):
                     yield record
+        except Exception as e:
+            self._check_replica_lost(pool, e)
+            raise
         finally:
             await pool.release(conn)
 
