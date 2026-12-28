@@ -180,12 +180,19 @@ class DB:
         """A replica connection, or None while the replica is failing.
 
         After a failure the replica is skipped for REPLICA_RETRY_AFTER seconds,
-        so its outage costs one failed connect per period, not one per query.
+        then one query probes it while the others stay on the primary, so an
+        outage costs one failed connect per period, not one per query.
         """
-        if self._replica_pool is None or time.monotonic() < self._replica_down_until:
+        now = time.monotonic()
+        if self._replica_pool is None or now < self._replica_down_until:
             return None
+        if self._replica_down_until:
+            self._replica_down_until = now + CONNECT_TIMEOUT  # probing
+        # Capped, so queries queued in the pool when the replica fails don't
+        # each wait through connect timeouts the breaker no longer sees
+        cap = CONNECT_TIMEOUT if timeout is None else min(timeout, CONNECT_TIMEOUT)
         try:
-            return await self._replica_pool.acquire(timeout=timeout)
+            conn = await self._replica_pool.acquire(timeout=cap)
         except (OSError, asyncpg.PostgresError) as e:
             # OSError includes TimeoutError: a full replica pool also sheds to primary
             self._replica_down_until = time.monotonic() + REPLICA_RETRY_AFTER
@@ -194,6 +201,8 @@ class DB:
                 f"for {REPLICA_RETRY_AFTER}s: {e}"
             )
             return None
+        self._replica_down_until = 0.0
+        return conn
 
     async def _pool_acquire(
         self,

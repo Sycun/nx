@@ -305,9 +305,11 @@ async def test_readonly_queries_use_the_replica() -> None:
 async def test_replica_sees_the_writes_of_the_primary() -> None:
     table_name = f"test_db_replica_{uuid.uuid4().hex}"
 
-    await nx.db.execute(f"CREATE TABLE {table_name} (value integer NOT NULL)")
     try:
-        await nx.db.execute(f"INSERT INTO {table_name} VALUES (42)")
+        # One commit, so the replica never shows the table without the row
+        async with nx.db.transaction():
+            await nx.db.execute(f"CREATE TABLE {table_name} (value integer NOT NULL)")
+            await nx.db.execute(f"INSERT INTO {table_name} VALUES (42)")
         # Streaming replication is asynchronous: wait for it to catch up
         for _ in range(50):
             exists = await nx.db.fetchrow(
@@ -378,21 +380,37 @@ async def test_silent_replica_falls_back_within_the_connect_timeout(
     monkeypatch: pytest.MonkeyPatch, nx_integration: dict[str, str]
 ) -> None:
     _ = nx_integration
+    connects = 0
 
     # Accepts connections and never answers, like a hung server
     async def ignore(_r: asyncio.StreamReader, _w: asyncio.StreamWriter) -> None:
+        nonlocal connects
+        connects += 1
         await asyncio.sleep(3600)
 
     server = await asyncio.start_server(ignore, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     monkeypatch.setattr(sys.modules["nx.db"], "CONNECT_TIMEOUT", 0.5)
+    # One slot: the other reads queue behind the hung connect
+    monkeypatch.setenv("NX_POSTGRES_POOL_SIZE", "1")
     monkeypatch.setenv(
         "NX_POSTGRES_REPLICA_URL", f"postgresql://nx:nx@127.0.0.1:{port}/nx"
     )
     nx.initialize(standalone=True)
+
+    async def five_reads() -> list[bool]:
+        # Uncapped, the queued reads would wait one connect timeout each
+        async with asyncio.timeout(1.5):
+            return await asyncio.gather(*(_on_replica(readonly=True) for _ in range(5)))
+
     try:
-        async with asyncio.timeout(5):
-            assert await _on_replica(readonly=True) is False
+        assert await five_reads() == [False] * 5
         assert nx.db._replica_down_until > 0  # noqa: SLF001
+
+        # Retry period over: one read probes, the others use the primary
+        connects = 0
+        nx.db._replica_down_until = 1.0  # noqa: SLF001
+        assert await five_reads() == [False] * 5
+        assert connects == 1
     finally:
         server.close()

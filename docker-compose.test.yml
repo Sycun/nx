@@ -25,12 +25,14 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    # -R writes standby.signal and primary_conninfo
+    # -R writes standby.signal and primary_conninfo; a restarted container
+    # keeps /tmp/replica, which pg_basebackup refuses to overwrite
     entrypoint:
       - sh
       - -c
       - >-
-        pg_basebackup -h postgres -U nx -D /tmp/replica -R -X stream &&
+        { [ -s /tmp/replica/PG_VERSION ] ||
+        pg_basebackup -h postgres -U nx -D /tmp/replica -R -X stream; } &&
         exec postgres -D /tmp/replica
     ports:
       - "55433:5432"
