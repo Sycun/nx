@@ -1,6 +1,31 @@
 # nx
 Very opinionated set of tools
 
+## Transaction savepoints
+
+Nested `nx.db.transaction()` blocks share the outer transaction. To undo just
+one operation on the same connection, request a savepoint:
+
+```python
+async with nx.db.transaction():
+    await nx.db.execute("INSERT INTO items (id) VALUES ($1)", 1)
+    try:
+        async with nx.db.transaction(savepoint=True):
+            await nx.db.execute("INSERT INTO items (id) VALUES ($1)", 2)
+    except asyncpg.UniqueViolationError:
+        pass
+    # The outer transaction is still usable if item 2 already existed.
+```
+
+Catch database errors **outside** the savepoint block so asyncpg can roll it
+back. A successful block releases its savepoint and defers its `on_commit`
+hooks until the outer transaction commits. Rollback discards the block's hooks.
+With no active transaction, `savepoint=True` starts a normal transaction.
+
+Each savepoint creates a PostgreSQL subtransaction. More than 64 open
+subtransactions can overflow the per-backend cache and slow visibility checks
+in other sessions. Avoid a savepoint per row in large batches.
+
 ## Testing
 
 Run the fast test suite with:
