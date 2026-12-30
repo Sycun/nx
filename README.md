@@ -51,7 +51,6 @@ NX_POSTGRES_REPLICA_URL=postgresql://nx:pass@replica1:5432,replica2:5432/nx?targ
   to the primary instead.
 - `target_session_attrs=read-only` refuses a replica that was promoted to
   primary after a failover, so `readonly` queries don't end up running on it.
->>>>>>> develop
 
 ## Testing
 
