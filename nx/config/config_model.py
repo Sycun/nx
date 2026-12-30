@@ -1,5 +1,5 @@
 from typing import Annotated, Any, Self, cast
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote
 
 from pydantic import (
     BaseModel,
@@ -100,41 +100,58 @@ class ConfigModel(BaseModel):
 
     @model_validator(mode="after")
     def construct_final_postgres_url(self) -> Self:
-        """Synchronize the postgres_url with the individual fields."""
-        parsed = urlparse(str(self.postgres_url))
-        # Extract the relevant components
-        user = parsed.username if self.postgres_user is None else self.postgres_user
-        password = (
-            parsed.password
-            if self.postgres_password is None
-            else self.postgres_password
-        )
-        host = parsed.hostname if self.postgres_host is None else self.postgres_host
-        if not host:
-            raise ValueError("Postgres host is not set")
-        port = parsed.port or 5432 if self.postgres_port is None else self.postgres_port
-        database = parsed.path[1:] if self.postgres_name is None else self.postgres_name
+        """Synchronize the postgres_url with the individual fields.
 
-        # rebuild the URL with the overrides
+        Override values are plain text and get percent-encoded here. A
+        multi-host URL keeps all its hosts: host and port overrides are then
+        refused, and postgres_host and postgres_port stay unset.
+        """
+        hosts = self.postgres_url.hosts()
+        single = len(hosts) == 1
+        if not single and (
+            self.postgres_host is not None or self.postgres_port is not None
+        ):
+            raise ValueError(
+                "Postgres host and port overrides need a single-host POSTGRES_URL"
+            )
+
+        # The userinfo of a multi-host URL sits on its first host
+        first = hosts[0]
+        if self.postgres_user is not None:
+            first["username"] = quote(self.postgres_user, safe="")
+        if self.postgres_password is not None:
+            first["password"] = quote(self.postgres_password, safe="")
+        if single:
+            if self.postgres_host is not None:
+                first["host"] = self.postgres_host
+            if self.postgres_port is not None:
+                first["port"] = self.postgres_port
+            first["port"] = first["port"] or 5432
+        if not first["host"]:
+            raise ValueError("Postgres host is not set")
+        database = (
+            (self.postgres_url.path or "/")[1:]
+            if self.postgres_name is None
+            else quote(self.postgres_name, safe="")
+        )
+
+        # rebuild the URL with the overrides, keeping its query (sslmode...)
 
         self.postgres_url = PostgresDsn.build(
             scheme="postgresql",
-            username=user,
-            password=password,
-            host=host,
-            port=port,
+            hosts=hosts,
             path=database,
+            query=self.postgres_url.query,
         )
 
-        # and populate the fields again, so all values are in sync
+        # and populate the fields again, decoded, so all values are in sync
 
-        parsed = urlparse(str(self.postgres_url))
-
-        self.postgres_host = parsed.hostname
-        self.postgres_port = parsed.port or 5432
-        self.postgres_name = parsed.path[1:]
-        self.postgres_user = parsed.username
-        self.postgres_password = parsed.password
+        first = self.postgres_url.hosts()[0]
+        self.postgres_host = first["host"] if single else None
+        self.postgres_port = first["port"] if single else None
+        self.postgres_name = unquote((self.postgres_url.path or "/")[1:])
+        self.postgres_user = first["username"] and unquote(first["username"])
+        self.postgres_password = first["password"] and unquote(first["password"])
 
         return self
 

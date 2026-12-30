@@ -1,7 +1,10 @@
 # nx
 Very opinionated set of tools
 
-## Transaction savepoints
+
+## PostgreSQL
+
+### Transaction savepoints
 
 Nested `nx.db.transaction()` blocks share the outer transaction. To undo just
 one operation on the same connection, request a savepoint:
@@ -25,6 +28,30 @@ With no active transaction, `savepoint=True` starts a normal transaction.
 Each savepoint creates a PostgreSQL subtransaction. More than 64 open
 subtransactions can overflow the per-backend cache and slow visibility checks
 in other sessions. Avoid a savepoint per row in large batches.
+
+### Read replica
+
+Set `NX_POSTGRES_REPLICA_URL` to send queries run with `readonly=True` to a
+read replica. Its data may lag behind the primary. When the replica can't be
+reached, those queries use `NX_POSTGRES_URL` for 30 seconds, then the replica
+is tried again.
+
+The URL can list several replicas, and should ask for a read-only server:
+
+```
+NX_POSTGRES_REPLICA_URL=postgresql://nx:pass@replica1:5432,replica2:5432/nx?target_session_attrs=read-only
+```
+
+- Each new connection tries the hosts in order and uses the first one that
+  works. This is failover, not load balancing: all reads go to the first
+  healthy replica. To spread reads, point the URL at a load balancer or a
+  Kubernetes Service in front of the replicas.
+- The next host is only tried when a host refuses the connection. A host that
+  hangs uses up the whole 10 second connect timeout, and the read falls back
+  to the primary instead.
+- `target_session_attrs=read-only` refuses a replica that was promoted to
+  primary after a failover, so `readonly` queries don't end up running on it.
+>>>>>>> develop
 
 ## Testing
 
