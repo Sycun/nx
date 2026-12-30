@@ -46,7 +46,7 @@ PostgresPort = Annotated[
         title="Postgres port",
         description="Override the default Postgres port provided by POSTGRES_URL",
         examples=[5432],
-        ge=0,
+        ge=1,  # 0 is no port: nothing can connect to it
         le=65535,
     ),
 ]
